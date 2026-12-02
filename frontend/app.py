@@ -76,7 +76,7 @@ with st.form("context"):
     temperature = st.slider("Average temperature (°C)", min_value=-50.0, max_value=60.0, value=20.0, step=0.1)
     rainfall = st.slider("Average rainfall (mm/year)", min_value=0, max_value=3500, value=1100, step=10)
     pesticides = st.number_input(
-        "Amount of pesticides used in the crop (tons)", min_value=0.0, max_value=500_000.0, value=2000.0, step=100.0,
+        "Amount of pesticides used in the country (tons)", min_value=0.0, max_value=500_000.0, value=2000.0, step=100.0,
     )
 
     submitted = st.form_submit_button("Predict" if mode == "Prediction" else "Recommend", type="primary")

@@ -52,7 +52,7 @@ app = FastAPI(
 class Context(BaseModel):
     area: str = Field(..., description="Country", examples=["France"])
     rainfall_mm: float = Field(..., ge=0, description="Average annual rainfall (mm/year)", examples=[867])
-    pesticides_tons: float = Field(..., ge=0, description="Amount of pesticides used in the crop (tons)", examples=[75000])
+    pesticides_tons: float = Field(..., ge=0, description="Amount of pesticides used in the country (tons)", examples=[75000])
     temperature_c: float = Field(..., ge=-50, le=60, description="Average temperature (°C)", examples=[12.5])
 
 
