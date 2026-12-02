@@ -1,0 +1,6 @@
+# Streamlit front-end dependencies (frontend/app.py).
+# No Machine Learning library: the app only queries the API.
+streamlit==1.68.0
+requests==2.34.2
+pandas==3.1.2
+altair==6.3.0

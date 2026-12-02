@@ -1,0 +1,8 @@
+.venv
+.git
+data
+mlruns
+mlflow.db
+*.ipynb
+.DS_Store
+__pycache__
