@@ -27,3 +27,7 @@ frontend = [
     "requests>=2.34.2",
     "streamlit>=1.68.0",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

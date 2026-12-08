@@ -24,7 +24,12 @@ The project has four parts:
 ├── data_exploration.ipynb    # Data inspection, cleaning, final dataset
 ├── model_training.ipynb      # Model comparison, tuning, MLflow tracking, export
 ├── main.py                   # FastAPI application
+├── tests/
+│   └── test_api.py           # API tests (pytest)
+├── .github/workflows/
+│   └── ci-cd.yml             # CI/CD pipeline (GitHub Actions)
 ├── requirements.txt          # API dependencies
+├── requirements-dev.txt      # API + test dependencies
 ├── Dockerfile                # API container image
 └── pyproject.toml / uv.lock  # Development environment (uv)
 ```
@@ -151,6 +156,29 @@ docker build -t crop-yield-api .
 docker run -p 8000:8000 crop-yield-api
 ```
 
+### Tests
+
+The tests call every endpoint through FastAPI's `TestClient`, with the real trained model: valid requests, input validation (`422`), consistency between `/predict`, `/recommend` and `/explain`, and the SHAP additivity property (base value + contributions = prediction).
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+### CI/CD
+
+The GitHub Actions pipeline ([.github/workflows/ci-cd.yml](.github/workflows/ci-cd.yml)) runs on every push and pull request to `main`:
+
+1. **Tests**: installs `requirements-dev.txt` and runs `pytest`.
+2. **Docker build & smoke test**: builds the image, starts the container and checks that `/health` and `/explain` answer.
+3. **Publish** (push to `main` only): pushes the image to GitHub Container Registry as `ghcr.io/<owner>/crop-yield-api:latest` and `:<commit sha>`.
+
+Each step runs only if the previous one succeeded. To run the published image:
+
+```bash
+docker run -p 8000:8000 ghcr.io/<owner>/crop-yield-api:latest
+```
+
 The image only contains the API code, its dependencies and `models/model.joblib`. It does not need MLflow or the datasets.
 
 ### Endpoints
@@ -159,6 +187,7 @@ The image only contains the API code, its dependencies and `models/model.joblib`
 |---|---|---|
 | `POST` | `/predict` | Predicted yield for one crop in a given context |
 | `POST` | `/recommend` | All crops, sorted by predicted yield (descending) |
+| `POST` | `/explain` | Local explanation of one prediction (SHAP values per variable) |
 | `GET` | `/options` | Countries and crops known by the model |
 | `GET` | `/health` | API status |
 
@@ -193,6 +222,31 @@ curl -X POST http://localhost:8000/recommend \
 }
 ```
 
+**`POST /explain`**
+
+Same input as `/predict`. The SHAP values are computed with `shap.TreeExplainer` on the Random Forest; the values of the one-hot encoded columns are summed back to their original variable (`Area`, `Item`). `base_value` (the model's average prediction) plus the sum of the contributions equals the predicted yield.
+
+```bash
+curl -X POST http://localhost:8000/explain \
+  -H "Content-Type: application/json" \
+  -d '{"area": "France", "item": "Wheat", "rainfall_mm": 867, "pesticides_tons": 75000, "temperature_c": 12.5}'
+```
+
+```json
+{
+  "item": "Wheat",
+  "base_value": 7.139,
+  "predicted_yield_tons_per_ha": 6.6169,
+  "contributions": [
+    {"feature": "Area", "value": "France", "contribution": 0.2568},
+    {"feature": "Item", "value": "Wheat", "contribution": -5.3454},
+    {"feature": "Average_rainfall_(mm/year)", "value": 867.0, "contribution": 0.9981},
+    {"feature": "Pesticides_(tons)", "value": 75000.0, "contribution": 1.7029},
+    {"feature": "Average_temperature_(°C)", "value": 12.5, "contribution": 1.8655}
+  ]
+}
+```
+
 A country or crop unknown to the model returns a `422` error that lists the accepted values.
 
 ---
@@ -210,7 +264,7 @@ The app opens at http://localhost:8501. It provides:
 - a **Prediction** / **Recommendation** mode selector;
 - a country dropdown and, in Prediction mode, a crop dropdown;
 - sliders for temperature and rainfall, and an input field for pesticides;
-- for a prediction, the predicted yield as a single figure;
+- for a prediction, the predicted yield as a single figure and its **local explanation**: a waterfall chart showing how each variable pushes the yield up or down from the model's average prediction (SHAP values from `/explain`);
 - for a recommendation, a bar chart and a ranked table of all crops.
 
 By default, the app calls the API at `http://localhost:8000`. To target another address, set `API_URL`:
