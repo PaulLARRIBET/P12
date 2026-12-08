@@ -1,0 +1,35 @@
+{
+  "trained_at": "2026-12-08T13:44:18+00:00",
+  "data": {
+    "path": "data/final_dataset.csv",
+    "rows": 13130,
+    "train_rows": 10504,
+    "test_rows": 2626
+  },
+  "scikit_learn_version": "1.9.1",
+  "hyperparameters": {
+    "n_estimators": 300,
+    "max_depth": 20,
+    "max_features": 0.5,
+    "min_samples_leaf": 1
+  },
+  "train_metrics": {
+    "r2": 0.9888412415458966,
+    "mae": 0.4724866513926576,
+    "rmse": 0.8328495023608349,
+    "within_20pct": 0.8524371667936025
+  },
+  "test_metrics": {
+    "r2": 0.9471673642300077,
+    "mae": 0.9007903635231926,
+    "rmse": 1.843557106946884,
+    "within_20pct": 0.7128712871287128
+  },
+  "quality_gate": {
+    "min_r2": 0.9,
+    "min_within_20pct": 0.65,
+    "passed": true,
+    "failures": []
+  },
+  "duration_s": 0.7
+}
