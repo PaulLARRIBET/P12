@@ -16,6 +16,15 @@ TIMEOUT = 10  # seconds
 
 YIELD_COL = "Predicted yield (t/ha)"
 
+# Readable labels for the variables returned by /explain
+FEATURE_LABELS = {
+    "Area": ("Country", "{}"),
+    "Item": ("Crop", "{}"),
+    "Average_rainfall_(mm/year)": ("Rainfall", "{:,.0f} mm/year"),
+    "Pesticides_(tons)": ("Pesticides", "{:,.0f} t"),
+    "Average_temperature_(°C)": ("Temperature", "{:.1f} °C"),
+}
+
 st.set_page_config(page_title="Crop Yield", page_icon="🌾", layout="centered")
 
 
@@ -41,6 +50,43 @@ def call_api(endpoint, payload):
         st.error(f"API error ({r.status_code}): {detail}")
         return None
     return r.json()
+
+
+def explanation_chart(explanation):
+    """Waterfall chart: from the model's average prediction to this prediction."""
+    contribs = sorted(explanation["contributions"], key=lambda c: abs(c["contribution"]), reverse=True)
+
+    rows, running = [], explanation["base_value"]
+    rows.append({"Step": "Average prediction", "start": 0.0, "end": running,
+                 "Contribution": running, "Effect": "Reference"})
+    for c in contribs:
+        name, fmt = FEATURE_LABELS.get(c["feature"], (c["feature"], "{}"))
+        rows.append({"Step": f"{name} = {fmt.format(c['value'])}", "start": running,
+                     "end": running + c["contribution"], "Contribution": c["contribution"],
+                     "Effect": "Increases yield" if c["contribution"] >= 0 else "Decreases yield"})
+        running += c["contribution"]
+    rows.append({"Step": "Prediction", "start": 0.0, "end": explanation["predicted_yield_tons_per_ha"],
+                 "Contribution": explanation["predicted_yield_tons_per_ha"], "Effect": "Reference"})
+
+    df = pd.DataFrame(rows)
+    return (
+        alt.Chart(df)
+        .mark_bar()
+        .encode(
+            y=alt.Y("Step:N", sort=list(df["Step"]), title=None),
+            x=alt.X("start:Q", title="Yield (t/ha)"),
+            x2="end:Q",
+            color=alt.Color(
+                "Effect:N",
+                scale=alt.Scale(
+                    domain=["Increases yield", "Decreases yield", "Reference"],
+                    range=["#2e8b57", "#d1495b", "#8c8c8c"],
+                ),
+                legend=alt.Legend(orient="bottom", title=None),
+            ),
+            tooltip=["Step", alt.Tooltip("Contribution:Q", format="+.2f", title="Contribution (t/ha)")],
+        )
+    )
 
 
 # ---------- Header ----------
@@ -100,6 +146,15 @@ if submitted:
                 label=f"Predicted yield — {result['item']} ({area})",
                 value=f"{result['predicted_yield_tons_per_ha']:.2f} t/ha",
             )
+
+            explanation = call_api("explain", {**context, "item": item})
+            if explanation:
+                st.subheader("Why this prediction?")
+                st.caption(
+                    "Local explanation (SHAP values): starting from the model's average prediction, "
+                    "each variable pushes the yield **up** (green) or **down** (red) for this specific input."
+                )
+                st.altair_chart(explanation_chart(explanation), width="stretch")
 
     else:
         with st.spinner("Querying the API…"):

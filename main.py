@@ -3,6 +3,7 @@
 Endpoints:
 - POST /predict   : predicted yield for one crop in a given context
 - POST /recommend : all crops, sorted by predicted yield (descending)
+- POST /explain   : local explanation (SHAP values) of one prediction
 - GET  /health    : API status
 - GET  /options   : countries and crops known by the model
 """
@@ -12,6 +13,7 @@ from contextlib import asynccontextmanager
 
 import joblib
 import pandas as pd
+import shap
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
@@ -23,6 +25,7 @@ COL_ITEM = "Item"
 COL_RAINFALL = "Average_rainfall_(mm/year)"
 COL_PESTICIDES = "Pesticides_(tons)"
 COL_TEMPERATURE = "Average_temperature_(°C)"
+FEATURES = [COL_AREA, COL_ITEM, COL_RAINFALL, COL_PESTICIDES, COL_TEMPERATURE]
 
 ml = {}
 
@@ -35,6 +38,8 @@ async def lifespan(app: FastAPI):
     ml["pipeline"] = pipeline
     ml["areas"] = set(encoder.categories_[0])   # countries seen during training
     ml["items"] = list(encoder.categories_[1])  # crops seen during training
+    # Exact SHAP values for tree models (works on the preprocessed features)
+    ml["explainer"] = shap.TreeExplainer(pipeline.named_steps["model"])
     yield
     ml.clear()
 
@@ -65,6 +70,19 @@ class Prediction(BaseModel):
     predicted_yield_tons_per_ha: float
 
 
+class Contribution(BaseModel):
+    feature: str
+    value: str | float
+    contribution: float
+
+
+class Explanation(BaseModel):
+    item: str
+    base_value: float
+    predicted_yield_tons_per_ha: float
+    contributions: list[Contribution]
+
+
 class Recommendation(BaseModel):
     area: str
     recommendations: list[Prediction]
@@ -77,6 +95,14 @@ def check_area(area: str) -> None:
         raise HTTPException(
             status_code=422,
             detail=f"Country unknown to the model: '{area}'. Available countries: {sorted(ml['areas'])}",
+        )
+
+
+def check_item(item: str) -> None:
+    if item not in ml["items"]:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Crop unknown to the model: '{item}'. Available crops: {ml['items']}",
         )
 
 
@@ -107,11 +133,7 @@ def options():
 @app.post("/predict", response_model=Prediction)
 def predict(data: CropData):
     check_area(data.area)
-    if data.item not in ml["items"]:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Crop unknown to the model: '{data.item}'. Available crops: {ml['items']}",
-        )
+    check_item(data.item)
 
     X = build_rows(data, [data.item])
     predicted_yield = float(ml["pipeline"].predict(X)[0])
@@ -131,3 +153,37 @@ def recommend(context: Context):
     ]
     predictions.sort(key=lambda p: p.predicted_yield_tons_per_ha, reverse=True)
     return Recommendation(area=context.area, recommendations=predictions)
+
+
+@app.post("/explain", response_model=Explanation)
+def explain(data: CropData):
+    """Local explanation of one prediction with SHAP values.
+
+    The model sees one-hot encoded columns (Area_France, Item_Wheat, ...): their SHAP
+    values are summed back to the original variable, so that each of the 5 inputs gets
+    one contribution. base_value + sum(contributions) = predicted yield.
+    """
+    check_area(data.area)
+    check_item(data.item)
+
+    X = build_rows(data, [data.item])
+    preprocessor = ml["pipeline"].named_steps["preprocessor"]
+    shap_values = ml["explainer"].shap_values(preprocessor.transform(X))[0]
+    base_value = float(ml["explainer"].expected_value[0])
+
+    # Map each preprocessed column back to its original variable
+    totals = dict.fromkeys(FEATURES, 0.0)
+    for name, value in zip(preprocessor.get_feature_names_out(), shap_values):
+        original = next(f for f in FEATURES if name == f or name.startswith(f + "_"))
+        totals[original] += float(value)
+
+    contributions = [
+        Contribution(feature=f, value=X.iloc[0][f], contribution=round(totals[f], 4))
+        for f in FEATURES
+    ]
+    return Explanation(
+        item=data.item,
+        base_value=round(base_value, 4),
+        predicted_yield_tons_per_ha=round(base_value + sum(totals.values()), 4),
+        contributions=contributions,
+    )
