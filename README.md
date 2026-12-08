@@ -4,13 +4,14 @@
 
 Predict agricultural crop yields (tons per hectare) from a country's climate and pesticide-use context, and recommend which crops are expected to yield the most.
 
-The project has five parts:
+The project has six parts:
 
 1. **Data exploration and cleaning** (`data_exploration.ipynb`): builds a clean dataset from several country-level sources.
-2. **Model training** (`model_training.ipynb`): compares several regression models with cross-validation, tunes the best one, and tracks every experiment with MLflow.
+2. **Model training** (`model_training.ipynb`): compares several regression models with cross-validation, tunes the best one, and tracks every experiment with MLflow. `train.py` turns the final training into an automated pipeline.
 3. **REST API** (`main.py`): a FastAPI service that serves the trained model, packaged with Docker.
 4. **Web app** (`frontend/app.py`): a Streamlit interface that queries the API and displays the results.
-5. **CI/CD** (`.github/workflows/ci-cd.yml`): tests of the API and the web app, Docker build, publication of the image.
+5. **Business report** (`report/rapport_metier.pdf`, in French): results and recommendations for a non-technical audience.
+6. **CI/CD** (`.github/workflows/ci-cd.yml`): tests of the API and the web app, Docker build, publication of the image.
 
 ---
 
@@ -21,16 +22,23 @@ The project has five parts:
 ├── data/
 │   └── final_dataset.csv     # Cleaned dataset (raw files not versioned, see "Data")
 ├── models/
-│   └── model.joblib          # Trained pipeline loaded by the API
+│   ├── model.joblib          # Trained pipeline loaded by the API
+│   └── metrics.json          # Test metrics and quality gate result of this model
 ├── frontend/
 │   ├── app.py                # Streamlit application
 │   └── requirements.txt      # Front-end dependencies
 ├── data_exploration.ipynb    # Data inspection, cleaning, final dataset
 ├── model_training.ipynb      # Model comparison, tuning, MLflow tracking, export
+├── train.py                  # Automated training pipeline (used by the CI/CD)
 ├── main.py                   # FastAPI application
 ├── tests/
 │   ├── test_api.py           # API tests (pytest)
+│   ├── test_train.py         # Training pipeline tests (pytest)
 │   └── test_frontend.py      # Streamlit app tests (pytest, fake API)
+├── report/
+│   ├── build_report.py       # Builds the business report from the model and the data
+│   └── rapport_metier.pdf    # Business report (French)
+├── docs/mlflow/              # MLflow screenshots (added to the report appendix)
 ├── .github/workflows/
 │   └── ci-cd.yml             # CI/CD pipeline (GitHub Actions)
 ├── requirements.txt          # API dependencies
@@ -96,7 +104,7 @@ All models are trained in a scikit-learn `Pipeline` (preprocessing + model), so 
 | **RandomForest** | **0.941** | 0.96 | 72 % |
 | HistGradientBoosting | 0.908 | 1.50 | 48 % |
 | DecisionTree | 0.902 | 1.17 | 68 % |
-| LinearRegression | 0.715 | 2.91 | 27 % |
+| LinearRegression | 0.715 | 2.91 | 26 % |
 | Ridge | 0.714 | 2.90 | 27 % |
 | Lasso | 0.699 | 2.83 | 27 % |
 
@@ -126,7 +134,7 @@ Tuning brought only a marginal gain over the default RandomForest (CV R² 0.944 
 
 The notebook also shows the effect of temperature and rainfall crop by crop, ranks the crops for typical climates, and ends with a business summary (reliability, key drivers, recommendations, limits) written for a non-specialist reader.
 
-**MLflow annotations**: the experiment and every run have a description, and tags to filter them: `stage` (`model_comparison`, `hyperparameter_tuning`, `grid_search_candidate`), `selected` (`best_in_comparison`, `final_model`) and `conclusion` on the selected runs.
+**MLflow experiments**: `crop_yield_model_comparison` (the 6 candidate models), `crop_yield_hyperparameter_tuning` (grid search, one child run per combination) and `crop_yield_training_pipeline` (runs of `train.py --mlflow`). Each experiment and every run have a description, and tags to filter them: `stage` (`model_comparison`, `hyperparameter_tuning`, `grid_search_candidate`), `selected` (`best_in_comparison`, `final_model`) and `conclusion` on the selected runs.
 
 ---
 
@@ -148,7 +156,26 @@ uv sync --group frontend
 
 ### Train the model
 
-Run `data_exploration.ipynb`, then `model_training.ipynb`. The last cell of the training notebook exports the model to `models/model.joblib`.
+**Exploration and tuning**: run `data_exploration.ipynb`, then `model_training.ipynb`. The last cell of the training notebook exports the model to `models/model.joblib`.
+
+**Automated training pipeline**: `train.py` reproduces the final model from `data/final_dataset.csv` in one command (same split, preprocessing, hyperparameters and seed as the notebook: the predictions are identical).
+
+```bash
+uv run python train.py                 # preprocessing -> training -> evaluation -> quality gate -> export
+uv run python train.py --tune          # re-run the grid search first
+uv run python train.py --mlflow        # also log the run to MLflow
+```
+
+| Step | What it does |
+|---|---|
+| 1. Data | Loads `data/final_dataset.csv`, checks the columns and the absence of missing values, 80 / 20 split (seed 42) |
+| 2. Hyperparameters | Tuned values from the notebook's grid search, or a new grid search with `--tune` |
+| 3. Training | Pipeline: one-hot encoding + standardisation + Random Forest |
+| 4. Evaluation | R², MAE, RMSE and *within 20 %* on the train and test sets |
+| 5. Quality gate | Test R² ≥ 0.90 and *within 20 %* ≥ 65 % (adjustable with `--min-r2` and `--min-within-20pct`) |
+| 6. Export | `models/model.joblib` (only if the quality gate passed) and `models/metrics.json` |
+
+If the quality gate fails, the script exits with code 1 and does not overwrite the model: in the CI/CD pipeline, a model that got worse is never deployed.
 
 ### MLflow tracking
 
@@ -184,6 +211,7 @@ docker run -p 8000:8000 crop-yield-api
 | File | What is tested | Dependencies |
 |---|---|---|
 | `tests/test_api.py` | Every endpoint through FastAPI's `TestClient`, with the real trained model: valid requests, input validation (`422`), consistency between `/predict`, `/recommend` and `/explain`, SHAP additivity (base value + contributions = prediction) | `requirements-dev.txt` |
+| `tests/test_train.py` | The training pipeline on a sample of the data: data checks, business metric, quality gate (pass and block), exported files, reproducibility, pipeline structure expected by the API | `requirements-dev.txt` |
 | `tests/test_frontend.py` | The Streamlit app through `streamlit.testing`, with a fake API: form widgets, requests sent to the API, displayed results (figure, explanation chart, bar chart, table), API errors and unreachable API | `frontend/requirements.txt` + `pytest` |
 
 ```bash
@@ -202,9 +230,10 @@ The pipeline is defined in [.github/workflows/ci-cd.yml](.github/workflows/ci-cd
 
 ```mermaid
 flowchart LR
-    A[Push / pull request<br>on main] --> B[API tests<br>pytest]
+    A[Push / pull request<br>on main] --> B[API & training tests<br>pytest]
     A --> C[Front-end tests<br>pytest]
-    B --> D[Docker build<br>+ smoke test]
+    B --> T[Train & evaluate<br>train.py + quality gate]
+    T -->|model.joblib| D[Docker build<br>+ smoke test]
     C --> D
     D -->|push on main only| E[Publish image<br>to GHCR]
 ```
@@ -219,12 +248,13 @@ flowchart LR
 
 **Jobs**
 
-1. **API tests**: installs `requirements-dev.txt` and runs `tests/test_api.py`.
+1. **API & training tests**: installs `requirements-dev.txt` and runs `tests/test_api.py` and `tests/test_train.py`.
 2. **Front-end tests**: installs `frontend/requirements.txt` and runs `tests/test_frontend.py`. Runs in parallel with the API tests.
-3. **Docker build & smoke test**: builds the API image, starts the container and checks that `/health` reports the model as loaded and that `/explain` answers. The container logs are always printed, to help debugging.
-4. **Publish**: pushes the image to GitHub Container Registry as `ghcr.io/paullarribet/crop-yield-api:latest` and `:<commit sha>`.
+3. **Train & evaluate** (MLOps): installs the API dependencies (same scikit-learn as the image) and runs `train.py`: preprocessing, training, evaluation and quality gate. The test metrics are shown in the run summary, and the model and `metrics.json` are kept as a downloadable artifact (30 days). If the quality gate fails, the pipeline stops here.
+4. **Docker build & smoke test**: builds the API image **with the model trained in step 3**, starts the container and checks that `/health` reports the model as loaded and that `/explain` answers. The container logs are always printed, to help debugging.
+5. **Publish**: pushes the image (with the model trained in step 3) to GitHub Container Registry as `ghcr.io/paullarribet/crop-yield-api:latest` and `:<commit sha>`.
 
-A job runs only if the jobs it depends on succeeded: a failing test blocks the build, and a failing build blocks the publication. Any failing command (test, `docker build`, `curl -f`) makes its job fail.
+A job runs only if the jobs it depends on succeeded: a failing test or a model below the quality gate blocks the build, and a failing build blocks the publication. Any change to the data (`data/final_dataset.csv`) or to the training code is therefore retrained, evaluated and deployed automatically. Any failing command (test, `docker build`, `curl -f`) makes its job fail.
 
 **Secrets**: no secret is stored in the repository. The publication uses the `GITHUB_TOKEN` that GitHub Actions provides automatically for each run, with the `packages: write` permission given to the publish job only.
 
@@ -330,6 +360,16 @@ By default, the app calls the API at `http://localhost:8000`. To target another 
 
 ```bash
 API_URL=http://my-api-host:8000 uv run streamlit run frontend/app.py
+```
+
+---
+
+## Business report
+
+[`report/rapport_metier.pdf`](report/rapport_metier.pdf) presents the project to a non-technical audience, in French: objectives, data and merge strategy, model comparison and reliability, key drivers of the yield, recommendations by climate, automation pipeline, limits. Its figures are recomputed from `models/model.joblib` and `data/final_dataset.csv`, and the MLflow screenshots placed in `docs/mlflow/` are added in the appendix. To rebuild it:
+
+```bash
+uv run --group report python report/build_report.py
 ```
 
 ---

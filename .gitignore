@@ -16,3 +16,4 @@ mlflow.db
 mlruns/
 mlflow.db
 .pytest_cache/
+report/figures/
