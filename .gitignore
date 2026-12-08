@@ -9,7 +9,8 @@ wheels/
 # Virtual environments
 .venv
 .DS_Store
-data/
+data/*
+!data/final_dataset.csv
 mlruns/
 mlflow.db
 mlruns/
