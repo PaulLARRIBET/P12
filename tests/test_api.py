@@ -5,9 +5,11 @@ Run with: pytest
 """
 
 import pytest
-from fastapi.testclient import TestClient
 
-from main import app
+pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from main import app  # noqa: E402
 
 CONTEXT = {
     "area": "France",

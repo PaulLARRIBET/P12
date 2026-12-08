@@ -1,13 +1,16 @@
 # Crop Yield Prediction
 
+[![CI/CD](https://github.com/PaulLARRIBET/P12/actions/workflows/ci-cd.yml/badge.svg)](https://github.com/PaulLARRIBET/P12/actions/workflows/ci-cd.yml)
+
 Predict agricultural crop yields (tons per hectare) from a country's climate and pesticide-use context, and recommend which crops are expected to yield the most.
 
-The project has four parts:
+The project has five parts:
 
 1. **Data exploration and cleaning** (`data_exploration.ipynb`): builds a clean dataset from several country-level sources.
 2. **Model training** (`model_training.ipynb`): compares several regression models with cross-validation, tunes the best one, and tracks every experiment with MLflow.
 3. **REST API** (`main.py`): a FastAPI service that serves the trained model, packaged with Docker.
 4. **Web app** (`frontend/app.py`): a Streamlit interface that queries the API and displays the results.
+5. **CI/CD** (`.github/workflows/ci-cd.yml`): tests of the API and the web app, Docker build, publication of the image.
 
 ---
 
@@ -15,7 +18,8 @@ The project has four parts:
 
 ```
 .
-├── data/                     # Raw and cleaned datasets (not versioned, see "Data")
+├── data/
+│   └── final_dataset.csv     # Cleaned dataset (raw files not versioned, see "Data")
 ├── models/
 │   └── model.joblib          # Trained pipeline loaded by the API
 ├── frontend/
@@ -25,7 +29,8 @@ The project has four parts:
 ├── model_training.ipynb      # Model comparison, tuning, MLflow tracking, export
 ├── main.py                   # FastAPI application
 ├── tests/
-│   └── test_api.py           # API tests (pytest)
+│   ├── test_api.py           # API tests (pytest)
+│   └── test_frontend.py      # Streamlit app tests (pytest, fake API)
 ├── .github/workflows/
 │   └── ci-cd.yml             # CI/CD pipeline (GitHub Actions)
 ├── requirements.txt          # API dependencies
@@ -48,7 +53,7 @@ The model is trained on country-level yearly data:
 | `temp.csv` | Average temperature per country and year (°C) |
 | `crop_yield.csv` | Field-level crop data, analysed but **not used** (see below) |
 
-The `data/` folder is not versioned. Download the datasets and place the CSV files in `data/` before running the notebooks.
+The raw datasets are not versioned: download them and place the CSV files in `data/` before running the notebooks. Only the cleaned dataset, `data/final_dataset.csv`, is versioned: it is the source of truth for model training.
 
 ### Main cleaning steps
 
@@ -86,14 +91,16 @@ All models are trained in a scikit-learn `Pipeline` (preprocessing + model), so 
 
 **Cross-validation results**
 
-| Model | CV R² | CV MAE (t/ha) |
-|---|---|---|
-| **RandomForest** | **0.941** | 0.96 |
-| HistGradientBoosting | 0.908 | 1.50 |
-| DecisionTree | 0.902 | 1.17 |
-| LinearRegression | 0.715 | 2.91 |
-| Ridge | 0.714 | 2.90 |
-| Lasso | 0.699 | 2.83 |
+| Model | CV R² | CV MAE (t/ha) | CV within 20 % |
+|---|---|---|---|
+| **RandomForest** | **0.941** | 0.96 | 72 % |
+| HistGradientBoosting | 0.908 | 1.50 | 48 % |
+| DecisionTree | 0.902 | 1.17 | 68 % |
+| LinearRegression | 0.715 | 2.91 | 27 % |
+| Ridge | 0.714 | 2.90 | 27 % |
+| Lasso | 0.699 | 2.83 | 27 % |
+
+*Within 20 %* is the business metric: the share of predictions whose error is below 20 % of the actual yield.
 
 **Final model**: RandomForest with `n_estimators=300`, `max_depth=20`, `max_features=0.5`, `min_samples_leaf=1`.
 
@@ -102,8 +109,24 @@ All models are trained in a scikit-learn `Pipeline` (preprocessing + model), so 
 | R² | 0.947 |
 | MAE | 0.90 t/ha |
 | RMSE | 1.84 t/ha |
+| Within 20 % | 71 % |
+| Train R² (overfitting check) | 0.989 |
 
 Tuning brought only a marginal gain over the default RandomForest (CV R² 0.944 vs 0.941). The default hyperparameters were already well suited to the problem.
+
+**Interpretation** (SHAP values, end of `model_training.ipynb`)
+
+| Variable | Share of the global importance |
+|---|---|
+| Crop (`Item`) | 59 % |
+| Pesticides | 13 % |
+| Temperature | 13 % |
+| Country (`Area`) | 8 % |
+| Rainfall | 7 % |
+
+The notebook also shows the effect of temperature and rainfall crop by crop, ranks the crops for typical climates, and ends with a business summary (reliability, key drivers, recommendations, limits) written for a non-specialist reader.
+
+**MLflow annotations**: the experiment and every run have a description, and tags to filter them: `stage` (`model_comparison`, `hyperparameter_tuning`, `grid_search_candidate`), `selected` (`best_in_comparison`, `final_model`) and `conclusion` on the selected runs.
 
 ---
 
@@ -158,26 +181,62 @@ docker run -p 8000:8000 crop-yield-api
 
 ### Tests
 
-The tests call every endpoint through FastAPI's `TestClient`, with the real trained model: valid requests, input validation (`422`), consistency between `/predict`, `/recommend` and `/explain`, and the SHAP additivity property (base value + contributions = prediction).
+| File | What is tested | Dependencies |
+|---|---|---|
+| `tests/test_api.py` | Every endpoint through FastAPI's `TestClient`, with the real trained model: valid requests, input validation (`422`), consistency between `/predict`, `/recommend` and `/explain`, SHAP additivity (base value + contributions = prediction) | `requirements-dev.txt` |
+| `tests/test_frontend.py` | The Streamlit app through `streamlit.testing`, with a fake API: form widgets, requests sent to the API, displayed results (figure, explanation chart, bar chart, table), API errors and unreachable API | `frontend/requirements.txt` + `pytest` |
 
 ```bash
-pip install -r requirements-dev.txt
-pytest
+uv run --group frontend pytest
 ```
+
+Or, without uv: `pip install -r requirements-dev.txt -r frontend/requirements.txt`, then `pytest`.
+
+Each test file is skipped when its dependencies are not installed.
 
 ### CI/CD
 
-The GitHub Actions pipeline ([.github/workflows/ci-cd.yml](.github/workflows/ci-cd.yml)) runs on every push and pull request to `main`:
+[![CI/CD](https://github.com/PaulLARRIBET/P12/actions/workflows/ci-cd.yml/badge.svg)](https://github.com/PaulLARRIBET/P12/actions/workflows/ci-cd.yml)
 
-1. **Tests**: installs `requirements-dev.txt` and runs `pytest`.
-2. **Docker build & smoke test**: builds the image, starts the container and checks that `/health` and `/explain` answer.
-3. **Publish** (push to `main` only): pushes the image to GitHub Container Registry as `ghcr.io/<owner>/crop-yield-api:latest` and `:<commit sha>`.
+The pipeline is defined in [.github/workflows/ci-cd.yml](.github/workflows/ci-cd.yml) and runs on GitHub Actions.
 
-Each step runs only if the previous one succeeded. To run the published image:
+```mermaid
+flowchart LR
+    A[Push / pull request<br>on main] --> B[API tests<br>pytest]
+    A --> C[Front-end tests<br>pytest]
+    B --> D[Docker build<br>+ smoke test]
+    C --> D
+    D -->|push on main only| E[Publish image<br>to GHCR]
+```
+
+**Triggers**
+
+| Event | Jobs run |
+|---|---|
+| Push to `main` | All jobs, including the publication of the image |
+| Pull request to `main` | Tests and Docker build only: nothing is published |
+| Manual (*Run workflow* button in the Actions tab) | Tests and Docker build |
+
+**Jobs**
+
+1. **API tests**: installs `requirements-dev.txt` and runs `tests/test_api.py`.
+2. **Front-end tests**: installs `frontend/requirements.txt` and runs `tests/test_frontend.py`. Runs in parallel with the API tests.
+3. **Docker build & smoke test**: builds the API image, starts the container and checks that `/health` reports the model as loaded and that `/explain` answers. The container logs are always printed, to help debugging.
+4. **Publish**: pushes the image to GitHub Container Registry as `ghcr.io/paullarribet/crop-yield-api:latest` and `:<commit sha>`.
+
+A job runs only if the jobs it depends on succeeded: a failing test blocks the build, and a failing build blocks the publication. Any failing command (test, `docker build`, `curl -f`) makes its job fail.
+
+**Secrets**: no secret is stored in the repository. The publication uses the `GITHUB_TOKEN` that GitHub Actions provides automatically for each run, with the `packages: write` permission given to the publish job only.
+
+**Notifications**: when a run fails, GitHub emails the person who triggered it (default setting, in *Settings → Notifications → Actions* of the GitHub account). The status of the last run on `main` is shown by the badge above.
+
+**Run the published image**
 
 ```bash
-docker run -p 8000:8000 ghcr.io/<owner>/crop-yield-api:latest
+docker run -p 8000:8000 ghcr.io/paullarribet/crop-yield-api:latest
 ```
+
+The package is private by default. Until it is made public (package settings on GitHub), log in first with `docker login ghcr.io`.
 
 The image only contains the API code, its dependencies and `models/model.joblib`. It does not need MLflow or the datasets.
 
